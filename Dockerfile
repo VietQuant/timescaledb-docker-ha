@@ -23,12 +23,24 @@ RUN echo 'APT::Install-Recommends "0";\nAPT::Install-Suggests "0";' > /etc/apt/a
         sed -i "s{http://.*.debian.org{http://${DEBIAN_REPO_MIRROR}{g" /etc/apt/sources.list; \
     fi
 
+# Debian buster is EOL; use archive mirrors to keep builds reproducible
+RUN VERSION_CODENAME=$(awk -F '=' '/VERSION_CODENAME/ {print $2}' < /etc/os-release) \
+    && if [ "${VERSION_CODENAME}" = "buster" ]; then \
+        printf 'deb http://archive.debian.org/debian buster main\n' > /etc/apt/sources.list \
+        && printf 'deb http://archive.debian.org/debian-security buster/updates main\n' >> /etc/apt/sources.list \
+        && printf 'Acquire::Check-Valid-Until "false";\nAcquire::AllowInsecureRepositories "true";\n' > /etc/apt/apt.conf.d/99no-check-valid; \
+    fi
+
 # Install the highlest level dependencies, like the PostgreSQL repositories
 RUN apt-get update \
     && apt-get install -y curl ca-certificates locales gnupg1 \
     && VERSION_CODENAME=$(awk -F '=' '/VERSION_CODENAME/ {print $2}' < /etc/os-release) \
     && for t in deb deb-src; do \
-    echo "$t http://apt.postgresql.org/pub/repos/apt/ ${VERSION_CODENAME}-pgdg main" >> /etc/apt/sources.list.d/pgdg.list; \
+    if [ "${VERSION_CODENAME}" = "buster" ]; then \
+      echo "$t http://apt-archive.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg-archive main" >> /etc/apt/sources.list.d/pgdg.list; \
+    else \
+      echo "$t http://apt.postgresql.org/pub/repos/apt/ ${VERSION_CODENAME}-pgdg main" >> /etc/apt/sources.list.d/pgdg.list; \
+    fi; \
     done \
     && curl -s https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /etc/apt/trusted.gpg.d/postgresql.asc
 
@@ -202,11 +214,25 @@ RUN if [ ! -z "${CI_JOB_TOKEN}" -a -z "${OSS_ONLY}" -a ! -z "${TIMESCALE_TSDB_AD
         done; \
     fi
 
-# Install pg-cron
-RUN git clone https://github.com/citusdata/pg_cron.git && cd pg_cron && git checkout v1.4.2 && export PATH=/usr/lib/postgresql/11/bin:$PATH && make && PATH=$PATH make install
+# Install pg-cron for all configured PostgreSQL versions
+RUN git clone https://github.com/citusdata/pg_cron.git /build/pg_cron \
+    && cd /build/pg_cron \
+    && git checkout v1.4.2 \
+    && for pg in ${PG_VERSIONS}; do \
+        cd /build/pg_cron \
+        && make clean \
+        && PATH=/usr/lib/postgresql/${pg}/bin:${PATH} make \
+        && PATH=/usr/lib/postgresql/${pg}/bin:${PATH} make install || exit 1; \
+    done
 
-# Install pgvector
-RUN git clone --branch v0.5.1 https://github.com/pgvector/pgvector.git && cd pgvector && export PATH=/usr/lib/postgresql/11/bin:$PATH && make && PATH=$PATH make install
+# Install pgvector for all configured PostgreSQL versions
+RUN git clone --branch v0.5.1 https://github.com/pgvector/pgvector.git /build/pgvector \
+    && for pg in ${PG_VERSIONS}; do \
+        cd /build/pgvector \
+        && make clean \
+        && PATH=/usr/lib/postgresql/${pg}/bin:${PATH} make \
+        && PATH=/usr/lib/postgresql/${pg}/bin:${PATH} make install || exit 1; \
+    done
 
 ## Cleanup
 RUN apt-get remove -y ${BUILD_PACKAGES}
